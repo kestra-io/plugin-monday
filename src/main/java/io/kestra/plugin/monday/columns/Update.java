@@ -86,8 +86,6 @@ public class Update extends AbstractMondayCall<Update.Output> {
     @NotNull
     private Property<String> value;
 
-    private transient String rColumnId;
-
     @Override
     protected String buildQuery(RunContext runContext) {
         return """
@@ -100,7 +98,8 @@ public class Update extends AbstractMondayCall<Update.Output> {
     @Override
     protected Map<String, Object> buildVariables(RunContext runContext) throws Exception {
         var rBoardId = runContext.render(this.boardId).as(String.class).orElseThrow();
-        this.rColumnId = runContext.render(this.columnId).as(String.class).orElseThrow();
+        var rColumnId = runContext.render(this.columnId).as(String.class)
+            .orElseThrow(() -> new IllegalArgumentException("`columnId` rendered to an empty value, check the expression or input it references"));
         var rAttr = runContext.render(this.attribute).as(ColumnAttribute.class).orElseThrow();
         var rValue = runContext.render(this.value).as(String.class).orElseThrow();
         // Monday expects `value` as a JSON-encoded string (JSON scalar wraps any JSON value).
@@ -115,7 +114,7 @@ public class Update extends AbstractMondayCall<Update.Output> {
 
     @Override
     protected Output mapOutput(JsonNode data, Map<String, Object> variables) {
-        return Output.builder().columnId(this.rColumnId).build();
+        return Output.builder().columnId((String) variables.get("columnId")).build();
     }
 
     @Builder

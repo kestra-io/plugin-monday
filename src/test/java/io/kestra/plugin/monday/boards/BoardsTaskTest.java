@@ -10,6 +10,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
@@ -145,5 +147,25 @@ class BoardsTaskTest extends MondayWireMockTest {
             .build();
 
         assertThat(task.run(runContextFactory.of()).getBoardId(), is("10"));
+    }
+
+    @Test
+    void updateBoardKeepsIdPerRunWhenRunsOverlap() throws Exception {
+        var task = Update.builder()
+            .id(randomId())
+            .type(Update.class.getName())
+            .apiToken(Property.ofValue("token"))
+            .apiUrl(Property.ofValue(apiUrl()))
+            .boardId(Property.ofExpression("{{ inputs.board }}"))
+            .boardAttribute(Property.ofValue(BoardAttribute.NAME))
+            .newValue(Property.ofValue("Q2"))
+            .build();
+
+        var variablesA = task.buildVariables(runContextFactory.of(Map.of("inputs", Map.of("board", "10"))));
+        // a second run on the same task instance starts before the first run reads its output
+        var variablesB = task.buildVariables(runContextFactory.of(Map.of("inputs", Map.of("board", "20"))));
+
+        assertThat(task.mapOutput(null, variablesA).getBoardId(), is("10"));
+        assertThat(task.mapOutput(null, variablesB).getBoardId(), is("20"));
     }
 }

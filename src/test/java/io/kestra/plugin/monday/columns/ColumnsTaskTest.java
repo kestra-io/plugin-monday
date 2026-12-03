@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
@@ -96,5 +98,26 @@ class ColumnsTaskTest extends MondayWireMockTest {
             .build();
 
         assertThat(task.run(runContextFactory.of()).getColumnId(), is("status"));
+    }
+
+    @Test
+    void updateColumnKeepsIdPerRunWhenRunsOverlap() throws Exception {
+        var task = Update.builder()
+            .id(randomId())
+            .type(Update.class.getName())
+            .apiToken(Property.ofValue("token"))
+            .apiUrl(Property.ofValue(apiUrl()))
+            .boardId(Property.ofValue("1"))
+            .columnId(Property.ofExpression("{{ inputs.column }}"))
+            .attribute(Property.ofValue(ColumnAttribute.TITLE))
+            .value(Property.ofValue("Stage"))
+            .build();
+
+        var variablesA = task.buildVariables(runContextFactory.of(Map.of("inputs", Map.of("column", "status"))));
+        // a second run on the same task instance starts before the first run reads its output
+        var variablesB = task.buildVariables(runContextFactory.of(Map.of("inputs", Map.of("column", "owner"))));
+
+        assertThat(task.mapOutput(null, variablesA).getColumnId(), is("status"));
+        assertThat(task.mapOutput(null, variablesB).getColumnId(), is("owner"));
     }
 }
