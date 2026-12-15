@@ -3,7 +3,9 @@ package io.kestra.plugin.monday;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
+import io.kestra.core.http.client.configurations.TimeoutConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.retrys.Constant;
 import io.kestra.core.runners.RunContextFactory;
 import jakarta.inject.Inject;
@@ -207,5 +209,39 @@ class MondayClientTest extends MondayWireMockTest {
         }
 
         wireMock.verify(2, WireMock.postRequestedFor(WireMock.urlEqualTo("/v2")));
+    }
+
+    @Test
+    void retriesOn429UsingLegacyMaxRetriesWhenOptionsOnlySetsTimeout() throws Exception {
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("timeout-only-options")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(WireMock.aResponse().withStatus(429)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{ \"error_data\": { \"retry_in_seconds\": 1 } }"))
+            .willSetStateTo("second-429"));
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("timeout-only-options")
+            .whenScenarioStateIs("second-429")
+            .willReturn(WireMock.aResponse().withStatus(429)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{ \"error_data\": { \"retry_in_seconds\": 1 } }"))
+            .willSetStateTo("done"));
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("timeout-only-options")
+            .whenScenarioStateIs("done")
+            .willReturn(WireMock.okJson("{ \"data\": { \"me\": { \"id\": \"12\" } } }")));
+
+        var options = HttpConfiguration.builder()
+            .timeout(TimeoutConfiguration.builder().readIdleTimeout(Property.ofValue(Duration.ofSeconds(5))).build())
+            .build();
+
+        var runContext = runContextFactory.of();
+        try (var client = new MondayClient(runContext, apiUrl(), "test-token", "2024-10", 2, Duration.ofMillis(20), Duration.ofMillis(100), options)) {
+            var data = client.execute("query { me { id } }");
+            assertThat(data.get("me").get("id").asText(), is("12"));
+        }
+
+        wireMock.verify(3, WireMock.postRequestedFor(WireMock.urlEqualTo("/v2")));
     }
 }

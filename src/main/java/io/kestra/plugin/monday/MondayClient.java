@@ -87,9 +87,7 @@ public class MondayClient implements AutoCloseable {
         var retryPolicy = effectiveRetryPolicy();
 
         try {
-            // HttpConfiguration retries HTTP status codes (429) and transport failures.
-            // Monday also signals COMPLEXITY_BUDGET_EXHAUSTED inside HTTP 200 GraphQL bodies,
-            // which HttpConfiguration cannot inspect, so RetryUtils handles only that body-level case.
+            // COMPLEXITY_BUDGET_EXHAUSTED comes in a 200 body that HttpConfiguration cannot inspect.
             return RetryUtils.<JsonNode, Exception>of(retryPolicy, logger).runRetryIf(
                 t -> t instanceof RetryableMondayException,
                 () -> doRequest(body, headers)

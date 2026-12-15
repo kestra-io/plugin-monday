@@ -123,7 +123,8 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
         title = "The HTTP client configuration",
         description = """
             Set `options.retry` to customize the retry policy for Monday API requests. \
-            When `options.retry` is unset, an `Exponential` policy built from `maxRetries`, `retryInterval`, and `retryMaxInterval` is used. \
+            When `options.retry` is unset (or matches the core default `Exponential` policy with `PT1S` interval, `PT30S` maxInterval, and `maxAttempts: 1`), \
+            an `Exponential` policy built from `maxRetries`, `retryInterval`, and `retryMaxInterval` is used; set `maxRetries: 1` to disable retries. \
             By default, `POST` requests retry on HTTP 429 (and on GraphQL `COMPLEXITY_BUDGET_EXHAUSTED` responses)."""
     )
     @PluginProperty(group = "advanced")
@@ -131,18 +132,30 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
 
     @Schema(
         title = "Maximum retry attempts",
-        description = "Number of attempts before giving up on transient Monday API errors (HTTP 429, COMPLEXITY_BUDGET_EXHAUSTED). Ignored when `options.retry` is set."
+        description = """
+            Number of attempts before giving up on transient Monday API errors (HTTP 429, COMPLEXITY_BUDGET_EXHAUSTED). \
+            Ignored when `options.retry` is set."""
     )
     @PluginProperty(group = "reliability")
     @Builder.Default
     private Property<Integer> maxRetries = Property.ofValue(3);
 
-    @Schema(title = "Initial retry interval", description = "Base wait between retry attempts. Doubles each attempt up to `retryMaxInterval`. Ignored when `options.retry` is set.")
+    @Schema(
+        title = "Initial retry interval",
+        description = """
+            Base wait between retry attempts. Doubles each attempt up to `retryMaxInterval`. \
+            Ignored when `options.retry` is set."""
+    )
     @PluginProperty(group = "reliability")
     @Builder.Default
     private Property<Duration> retryInterval = Property.ofValue(Duration.ofSeconds(5));
 
-    @Schema(title = "Maximum retry interval", description = "Cap on the exponentially-growing retry delay. Ignored when `options.retry` is set.")
+    @Schema(
+        title = "Maximum retry interval",
+        description = """
+            Cap on the exponentially-growing retry delay. \
+            Ignored when `options.retry` is set."""
+    )
     @PluginProperty(group = "reliability")
     @Builder.Default
     private Property<Duration> retryMaxInterval = Property.ofValue(Duration.ofSeconds(30));
