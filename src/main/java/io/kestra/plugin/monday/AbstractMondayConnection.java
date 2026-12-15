@@ -1,6 +1,7 @@
 package io.kestra.plugin.monday;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
@@ -52,8 +53,18 @@ public abstract class AbstractMondayConnection extends Task {
     protected Property<String> apiVersion = Property.ofValue("2024-10");
 
     @Schema(
+        title = "The HTTP client configuration",
+        description = """
+            Set `options.retry` to customize the retry policy for Monday API requests. \
+            When `options.retry` is unset, an `Exponential` policy built from `maxRetries`, `retryInterval`, and `retryMaxInterval` is used. \
+            By default, `POST` requests retry on HTTP 429 (and on GraphQL `COMPLEXITY_BUDGET_EXHAUSTED` responses)."""
+    )
+    @PluginProperty(group = "advanced")
+    protected HttpConfiguration options;
+
+    @Schema(
         title = "Maximum retry attempts",
-        description = "Number of attempts before giving up on transient Monday API errors (HTTP 429, COMPLEXITY_BUDGET_EXHAUSTED)."
+        description = "Number of attempts before giving up on transient Monday API errors (HTTP 429, COMPLEXITY_BUDGET_EXHAUSTED). Ignored when `options.retry` is set."
     )
     @PluginProperty(group = "reliability")
     @Builder.Default
@@ -61,7 +72,7 @@ public abstract class AbstractMondayConnection extends Task {
 
     @Schema(
         title = "Initial retry interval",
-        description = "Base wait between retry attempts. Doubles each attempt up to maxRetryInterval."
+        description = "Base wait between retry attempts. Doubles each attempt up to `retryMaxInterval`. Ignored when `options.retry` is set."
     )
     @PluginProperty(group = "reliability")
     @Builder.Default
@@ -69,7 +80,7 @@ public abstract class AbstractMondayConnection extends Task {
 
     @Schema(
         title = "Maximum retry interval",
-        description = "Cap on the exponentially-growing retry delay."
+        description = "Cap on the exponentially-growing retry delay. Ignored when `options.retry` is set."
     )
     @PluginProperty(group = "reliability")
     @Builder.Default
@@ -77,6 +88,6 @@ public abstract class AbstractMondayConnection extends Task {
 
     public MondayClient client(RunContext runContext) throws Exception {
         return MondayClients.build(runContext, this.apiToken, this.apiUrl, this.apiVersion,
-            this.maxRetries, this.retryInterval, this.retryMaxInterval);
+            this.maxRetries, this.retryInterval, this.retryMaxInterval, this.options);
     }
 }

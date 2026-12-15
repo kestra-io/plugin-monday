@@ -2,7 +2,9 @@ package io.kestra.plugin.monday;
 
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.tasks.retrys.Constant;
 import io.kestra.core.runners.RunContextFactory;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -109,5 +111,101 @@ class MondayClientTest extends MondayWireMockTest {
 
         wireMock.verify(WireMock.postRequestedFor(WireMock.urlEqualTo("/v2"))
             .withRequestBody(WireMock.matchingJsonPath("$.variables.id", WireMock.equalTo("9"))));
+    }
+
+    @Test
+    void retriesOn429UsingHttpConfigurationRetryOptions() throws Exception {
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("options-retry")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(WireMock.aResponse().withStatus(429)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{ \"error_data\": { \"retry_in_seconds\": 1 } }"))
+            .willSetStateTo("second-429"));
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("options-retry")
+            .whenScenarioStateIs("second-429")
+            .willReturn(WireMock.aResponse().withStatus(429)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{ \"error_data\": { \"retry_in_seconds\": 1 } }"))
+            .willSetStateTo("done"));
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("options-retry")
+            .whenScenarioStateIs("done")
+            .willReturn(WireMock.okJson("{ \"data\": { \"me\": { \"id\": \"8\" } } }")));
+
+        var options = HttpConfiguration.builder()
+            .retry(Constant.builder().interval(Duration.ofMillis(20)).maxAttempts(2).build())
+            .build();
+
+        var runContext = runContextFactory.of();
+        try (var client = new MondayClient(runContext, apiUrl(), "test-token", "2024-10", 1, Duration.ofMillis(50), Duration.ofMillis(200), options)) {
+            var data = client.execute("query { me { id } }");
+            assertThat(data.get("me").get("id").asText(), is("8"));
+        }
+
+        wireMock.verify(3, WireMock.postRequestedFor(WireMock.urlEqualTo("/v2")));
+    }
+
+    @Test
+    void doesNotRetryOnNonRetryableHttpStatus() throws Exception {
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .willReturn(WireMock.aResponse().withStatus(400)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{ \"error_code\": \"ParseError\", \"error_message\": \"bad query\" }")));
+
+        var runContext = runContextFactory.of();
+        try (var client = new MondayClient(runContext, apiUrl(), "test-token", "2024-10", 3, Duration.ofMillis(20), Duration.ofMillis(100))) {
+            var ex = assertThrows(IllegalStateException.class, () -> client.execute("invalid"));
+            assertThat(ex.getMessage(), containsString("ParseError"));
+        }
+
+        wireMock.verify(1, WireMock.postRequestedFor(WireMock.urlEqualTo("/v2")));
+    }
+
+    @Test
+    void stopsRetrying429WhenMaxAttemptsExhausted() throws Exception {
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .willReturn(WireMock.aResponse().withStatus(429)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{ \"error_data\": { \"retry_in_seconds\": 1 } }")));
+
+        var options = HttpConfiguration.builder()
+            .retry(Constant.builder().interval(Duration.ofMillis(20)).maxAttempts(1).build())
+            .build();
+
+        var runContext = runContextFactory.of();
+        try (var client = new MondayClient(runContext, apiUrl(), "test-token", "2024-10", 3, Duration.ofMillis(20), Duration.ofMillis(100), options)) {
+            var ex = assertThrows(IllegalStateException.class, () -> client.execute("query { me { id } }"));
+            assertThat(ex.getMessage(), containsString("RATE_LIMITED"));
+        }
+
+        // Apache HttpClient performs 1 internal retry on 429 per Kestra attempt (so maxAttempts=1 -> 2 requests, never stacked with outer RetryUtils).
+        wireMock.verify(2, WireMock.postRequestedFor(WireMock.urlEqualTo("/v2")));
+    }
+
+    @Test
+    void retriesOnComplexityBudgetExhaustedThenSucceeds() throws Exception {
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("complexity")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(WireMock.okJson("{ \"error_code\": \"COMPLEXITY_BUDGET_EXHAUSTED\" }"))
+            .willSetStateTo("done"));
+        wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v2"))
+            .inScenario("complexity")
+            .whenScenarioStateIs("done")
+            .willReturn(WireMock.okJson("{ \"data\": { \"me\": { \"id\": \"11\" } } }")));
+
+        var options = HttpConfiguration.builder()
+            .retry(Constant.builder().interval(Duration.ofMillis(20)).maxAttempts(2).build())
+            .build();
+
+        var runContext = runContextFactory.of();
+        try (var client = new MondayClient(runContext, apiUrl(), "test-token", "2024-10", 1, Duration.ofMillis(50), Duration.ofMillis(200), options)) {
+            var data = client.execute("query { me { id } }");
+            assertThat(data.get("me").get("id").asText(), is("11"));
+        }
+
+        wireMock.verify(2, WireMock.postRequestedFor(WireMock.urlEqualTo("/v2")));
     }
 }
