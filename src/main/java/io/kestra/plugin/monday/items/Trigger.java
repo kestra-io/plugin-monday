@@ -2,6 +2,7 @@ package io.kestra.plugin.monday.items;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.kestra.core.http.client.configurations.HttpConfiguration;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
@@ -119,19 +120,43 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
     private Duration interval = Duration.ofMinutes(5);
 
     @Schema(
+        title = "The HTTP client configuration",
+        description = """
+            Set `options.retry` to customize the retry policy for Monday API requests. \
+            When `options.retry` is unset (or matches the core default `Exponential` policy with `PT1S` interval, `PT30S` maxInterval, and `maxAttempts: 1`), \
+            an `Exponential` policy built from `maxRetries`, `retryInterval`, and `retryMaxInterval` is used; set `maxRetries: 1` to disable retries. \
+            HTTP 429 and GraphQL `COMPLEXITY_BUDGET_EXHAUSTED` responses are retried with this policy, with a WARN log on each hit. \
+            If `options.retryOnStatusCodesByMethod` is set, the HTTP client retries those status codes itself, without the WARN log."""
+    )
+    @PluginProperty(group = "advanced")
+    private HttpConfiguration options;
+
+    @Schema(
         title = "Maximum retry attempts",
-        description = "Number of attempts before giving up on transient Monday API errors (HTTP 429, COMPLEXITY_BUDGET_EXHAUSTED)."
+        description = """
+            Number of attempts before giving up on transient Monday API errors (HTTP 429, COMPLEXITY_BUDGET_EXHAUSTED). \
+            Ignored when `options.retry` is set."""
     )
     @PluginProperty(group = "reliability")
     @Builder.Default
     private Property<Integer> maxRetries = Property.ofValue(3);
 
-    @Schema(title = "Initial retry interval", description = "Base wait between retry attempts. Doubles each attempt up to maxRetryInterval.")
+    @Schema(
+        title = "Initial retry interval",
+        description = """
+            Base wait between retry attempts. Doubles each attempt up to `retryMaxInterval`. \
+            Ignored when `options.retry` is set."""
+    )
     @PluginProperty(group = "reliability")
     @Builder.Default
     private Property<Duration> retryInterval = Property.ofValue(Duration.ofSeconds(5));
 
-    @Schema(title = "Maximum retry interval", description = "Cap on the exponentially-growing retry delay.")
+    @Schema(
+        title = "Maximum retry interval",
+        description = """
+            Cap on the exponentially-growing retry delay. \
+            Ignored when `options.retry` is set."""
+    )
     @PluginProperty(group = "reliability")
     @Builder.Default
     private Property<Duration> retryMaxInterval = Property.ofValue(Duration.ofSeconds(30));
@@ -159,7 +184,7 @@ public class Trigger extends AbstractTrigger implements PollingTriggerInterface,
 
         var matched = new ArrayList<Map<String, Object>>();
         try (var client = MondayClients.build(runContext, this.apiToken, this.apiUrl, this.apiVersion,
-            this.maxRetries, this.retryInterval, this.retryMaxInterval)) {
+            this.maxRetries, this.retryInterval, this.retryMaxInterval, this.options)) {
             var data = client.execute(query, Map.of("boardId", rBoardId, "limit", ITEMS_PAGE_LIMIT));
             var boards = data.get("boards");
             if (boards == null || boards.isEmpty()) {

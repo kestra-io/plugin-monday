@@ -5,8 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.kestra.core.http.HttpRequest;
 import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
+import io.kestra.core.http.client.HttpClientResponseException;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
-import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.retrys.AbstractRetry;
 import io.kestra.core.models.tasks.retrys.Exponential;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.JacksonMapper;
@@ -15,11 +16,13 @@ import org.slf4j.Logger;
 
 import java.net.URI;
 import java.net.http.HttpHeaders;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public class MondayClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
@@ -32,10 +35,16 @@ public class MondayClient implements AutoCloseable {
     private final int maxRetries;
     private final Duration retryInterval;
     private final Duration retryMaxInterval;
+    private final HttpConfiguration options;
     private HttpClient httpClient;
 
     public MondayClient(RunContext runContext, String apiUrl, String apiToken, String apiVersion,
                         int maxRetries, Duration retryInterval, Duration retryMaxInterval) {
+        this(runContext, apiUrl, apiToken, apiVersion, maxRetries, retryInterval, retryMaxInterval, null);
+    }
+
+    public MondayClient(RunContext runContext, String apiUrl, String apiToken, String apiVersion,
+                        int maxRetries, Duration retryInterval, Duration retryMaxInterval, HttpConfiguration options) {
         this.runContext = runContext;
         this.logger = runContext.logger();
         this.apiUrl = apiUrl;
@@ -44,6 +53,7 @@ public class MondayClient implements AutoCloseable {
         this.maxRetries = maxRetries;
         this.retryInterval = retryInterval;
         this.retryMaxInterval = retryMaxInterval;
+        this.options = options;
     }
 
     public JsonNode execute(String query) throws Exception {
@@ -73,16 +83,11 @@ public class MondayClient implements AutoCloseable {
             headers.put("API-Version", List.of(apiVersion));
         }
 
+        var retryPolicy = effectiveRetryPolicy();
+
         try {
-            return RetryUtils.<JsonNode, Exception>of(
-                Exponential.builder()
-                    .delayFactor(2.0)
-                    .interval(retryInterval)
-                    .maxInterval(retryMaxInterval)
-                    .maxAttempts(maxRetries)
-                    .build(),
-                logger
-            ).runRetryIf(
+            // HTTP 429 and COMPLEXITY_BUDGET_EXHAUSTED (a 200 body) are retried here so each one logs a WARN in the task logs.
+            return RetryUtils.<JsonNode, Exception>of(retryPolicy, logger).runRetryIf(
                 t -> t instanceof RetryableMondayException,
                 () -> doRequest(body, headers)
             );
@@ -109,16 +114,31 @@ public class MondayClient implements AutoCloseable {
             .headers(HttpHeaders.of(headers, (a, b) -> true))
             .build();
 
-        HttpResponse<String> response = httpClient().request(request, String.class);
-        var status = response.getStatus().getCode();
-        var raw = response.getBody();
-
-        if (status == 429) {
-            logger.warn("Monday rate limit hit (HTTP 429), will retry");
-            throw new RetryableMondayException();
+        HttpResponse<String> response;
+        try {
+            response = httpClient().request(request, String.class);
+        } catch (HttpClientResponseException e) {
+            var errorResponse = e.getResponse();
+            var status = errorResponse != null && errorResponse.getStatus() != null ? errorResponse.getStatus().getCode() : 0;
+            if (status == 429) {
+                if (this.options == null || this.options.getRetryOnStatusCodesByMethod() == null) {
+                    logger.warn("Monday rate limit hit (HTTP 429), will retry");
+                    throw new RetryableMondayException();
+                }
+                // options.retryOnStatusCodesByMethod is set, so the HTTP client already retried 429.
+                throw new IllegalStateException(formatMondayError("RATE_LIMITED", "Monday request failed after retries", List.of()), e);
+            }
+            var bodyObj = errorResponse != null ? errorResponse.getBody() : null;
+            var rawError = bodyObj instanceof byte[] bytes
+                ? new String(bytes, StandardCharsets.UTF_8)
+                : (bodyObj != null ? String.valueOf(bodyObj) : null);
+            var errorTree = parseJsonSafely(rawError);
+            throw buildException(errorTree);
         }
 
-        var tree = raw == null || raw.isEmpty() ? MAPPER.createObjectNode() : MAPPER.readTree(raw);
+        var status = response.getStatus().getCode();
+        var raw = response.getBody();
+        var tree = parseJsonSafely(raw);
         var errorCode = tree.hasNonNull("error_code") ? tree.get("error_code").asText() : null;
 
         if ("COMPLEXITY_BUDGET_EXHAUSTED".equals(errorCode)) {
@@ -133,12 +153,55 @@ public class MondayClient implements AutoCloseable {
         return tree.has("data") ? tree.get("data") : MAPPER.createObjectNode();
     }
 
+    private JsonNode parseJsonSafely(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return MAPPER.createObjectNode();
+        }
+        try {
+            return MAPPER.readTree(raw);
+        } catch (Exception e) {
+            var node = MAPPER.createObjectNode();
+            node.put("error_message", raw);
+            return node;
+        }
+    }
+
+    private AbstractRetry effectiveRetryPolicy() {
+        var defaults = HttpConfiguration.builder().build();
+        if (this.options != null && !isUnsetRetry(this.options.getRetry(), defaults.getRetry())) {
+            return this.options.getRetry();
+        }
+        return Exponential.builder()
+            .delayFactor(2.0)
+            .interval(retryInterval)
+            .maxInterval(retryMaxInterval)
+            .maxAttempts(maxRetries)
+            .build();
+    }
+
+    private static boolean isUnsetRetry(AbstractRetry retry, AbstractRetry coreDefault) {
+        if (retry == null) {
+            return true;
+        }
+        return retry instanceof Exponential e && coreDefault instanceof Exponential d
+            && Objects.equals(e.getInterval(), d.getInterval())
+            && Objects.equals(e.getMaxInterval(), d.getMaxInterval())
+            && Objects.equals(e.getDelayFactor(), d.getDelayFactor())
+            && Objects.equals(e.getMaxAttempts(), d.getMaxAttempts());
+    }
+
+    HttpConfiguration effectiveHttpConfiguration() {
+        var builder = this.options != null ? this.options.toBuilder() : HttpConfiguration.builder();
+        builder.retry(effectiveRetryPolicy());
+        return builder.build();
+    }
+
     private HttpClient httpClient() throws Exception {
         if (httpClient == null) {
-            var config = HttpConfiguration.builder()
-                .allowFailed(Property.ofValue(true))
+            httpClient = HttpClient.builder()
+                .runContext(runContext)
+                .configuration(effectiveHttpConfiguration())
                 .build();
-            httpClient = HttpClient.builder().runContext(runContext).configuration(config).build();
         }
         return httpClient;
     }
