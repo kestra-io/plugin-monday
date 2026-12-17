@@ -58,7 +58,8 @@ public abstract class AbstractMondayConnection extends Task {
             Set `options.retry` to customize the retry policy for Monday API requests. \
             When `options.retry` is unset (or matches the core default `Exponential` policy with `PT1S` interval, `PT30S` maxInterval, and `maxAttempts: 1`), \
             an `Exponential` policy built from `maxRetries`, `retryInterval`, and `retryMaxInterval` is used; set `maxRetries: 1` to disable retries. \
-            By default, `POST` requests retry on HTTP 429 (and on GraphQL `COMPLEXITY_BUDGET_EXHAUSTED` responses)."""
+            HTTP 429 and GraphQL `COMPLEXITY_BUDGET_EXHAUSTED` responses are retried with this policy, with a WARN log on each hit. \
+            If `options.retryOnStatusCodesByMethod` is set, the HTTP client retries those status codes itself, without the WARN log."""
     )
     @PluginProperty(group = "advanced")
     protected HttpConfiguration options;

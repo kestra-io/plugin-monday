@@ -7,7 +7,6 @@ import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
 import io.kestra.core.http.client.HttpClientResponseException;
 import io.kestra.core.http.client.configurations.HttpConfiguration;
-import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.retrys.AbstractRetry;
 import io.kestra.core.models.tasks.retrys.Exponential;
 import io.kestra.core.runners.RunContext;
@@ -87,7 +86,7 @@ public class MondayClient implements AutoCloseable {
         var retryPolicy = effectiveRetryPolicy();
 
         try {
-            // COMPLEXITY_BUDGET_EXHAUSTED comes in a 200 body that HttpConfiguration cannot inspect.
+            // HTTP 429 and COMPLEXITY_BUDGET_EXHAUSTED (a 200 body) are retried here so each one logs a WARN in the task logs.
             return RetryUtils.<JsonNode, Exception>of(retryPolicy, logger).runRetryIf(
                 t -> t instanceof RetryableMondayException,
                 () -> doRequest(body, headers)
@@ -122,6 +121,11 @@ public class MondayClient implements AutoCloseable {
             var errorResponse = e.getResponse();
             var status = errorResponse != null && errorResponse.getStatus() != null ? errorResponse.getStatus().getCode() : 0;
             if (status == 429) {
+                if (this.options == null || this.options.getRetryOnStatusCodesByMethod() == null) {
+                    logger.warn("Monday rate limit hit (HTTP 429), will retry");
+                    throw new RetryableMondayException();
+                }
+                // options.retryOnStatusCodesByMethod is set, so the HTTP client already retried 429.
                 throw new IllegalStateException(formatMondayError("RATE_LIMITED", "Monday request failed after retries", List.of()), e);
             }
             var bodyObj = errorResponse != null ? errorResponse.getBody() : null;
@@ -189,9 +193,6 @@ public class MondayClient implements AutoCloseable {
     HttpConfiguration effectiveHttpConfiguration() {
         var builder = this.options != null ? this.options.toBuilder() : HttpConfiguration.builder();
         builder.retry(effectiveRetryPolicy());
-        if (this.options == null || this.options.getRetryOnStatusCodesByMethod() == null) {
-            builder.retryOnStatusCodesByMethod(Property.ofValue(Map.of("POST", List.of(429))));
-        }
         return builder.build();
     }
 
